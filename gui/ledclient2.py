@@ -1,3 +1,9 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "indipyclient",
+# ]
+# ///
 
 """An example pygtk3 gui which connects
    to the server created by simulated_led.py
