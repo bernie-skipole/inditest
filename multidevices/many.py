@@ -23,7 +23,7 @@
 
    A "textdevice" with two vectors, one ro which regularly changes and one rw
 
-   A "blobmaker" device has two vectors one receiving and one sending BLOBs"""
+   A "blobmaker" device has three vectors receiving and sending BLOBs"""
 
 
 import asyncio, io, collections, math
@@ -67,13 +67,15 @@ class MakeBlobs:
         self._stop = True
 
 
-    def get_blobfile(self):
-        "If a finished blobfile is available, return it, otherwise return None"
-        try:
-            oldest = self.blobfiles.popleft()
-        except IndexError:
-            return
-        return oldest
+    async def get_blobfile(self):
+        "If a finished blobfile is available, return it, otherwise wait"
+        while not self._stop:
+            await asyncio.sleep(2)
+            try:
+                oldest = self.blobfiles.popleft()
+            except IndexError:
+                continue
+            return oldest
 
 
     def appendlog(self, timestamp, value):
@@ -124,11 +126,30 @@ class BLOBDriver(ipd.IPyDriver):
         # event[membername] is the new value
 
         if isinstance( event, ipd.newBLOBVector ):
-            if event.vectorname == "getvector" and 'getmember' in event:
+            if event.vectorname == "woblobvector" and 'woblobmember' in event:
                 # a new BLOB has been received from the client
-                blobvalue = event["getmember"]
+                blobvalue = event["woblobmember"]
                 # sizeformat is (membersize, memberformat)
-                membersize, memberformat = event.sizeformat["getmember"]
+                membersize, memberformat = event.sizeformat["woblobmember"]
+                # make filename from timestamp
+                if event.timestamp:
+                    filename = "blobfile_" + event.timestamp.strftime('%Y%m%d_%H_%M_%S')
+                else:
+                    filename = "blobfile"
+                if memberformat:
+                    filename = filename + memberformat
+                # write this to a file
+                with open(filename, "wb") as fp:
+                    # Write bytes to file
+                    fp.write(blobvalue)
+                # send vector back to the client but with no members, this just
+                # sets the state to ok to inform the client it has been received
+                await event.vector.send_setVectorMembers(state="Ok", message=f"Saved as {filename}")
+            if event.vectorname == "rwblobvector" and 'rwblobmember' in event:
+                # a new BLOB has been received from the client
+                blobvalue = event["rwblobmember"]
+                # sizeformat is (membersize, memberformat)
+                membersize, memberformat = event.sizeformat["rwblobmember"]
                 # make filename from timestamp
                 if event.timestamp:
                     filename = "blobfile_" + event.timestamp.strftime('%Y%m%d_%H_%M_%S')
@@ -148,7 +169,9 @@ class BLOBDriver(ipd.IPyDriver):
 
     async def hardware(self):
         """This is a continuously running coroutine which is used
-           to transmit the blob to connected clients."""
+           to transmit blobs to connected clients.
+           It creates blobs and then sends one as roblobvector and one as rwblobvector in turn.
+           This is done just to show two vectors generating blobs"""
 
         blobcontrol = self.driverdata["blobcontrol"]
         # blobcontrol is a MakeBlobs object
@@ -158,20 +181,18 @@ class BLOBDriver(ipd.IPyDriver):
 
         devicename = blobcontrol.devicename
 
-        blobvector = self[devicename]['blobvector']
+        roblobvector = self[devicename]['roblobvector']
+        rwblobvector = self[devicename]['rwblobvector']
         while not self._stop:
             # if a blobfile is available, send it as a BLOB
-            blobfile = blobcontrol.get_blobfile()
-            # this returns None if no blobfile is currently available
-            if blobfile:
-                blobvector["blobmember"] = blobfile
-                # send the blob
-                await blobvector.send_setVectorMembers(members=["blobmember"])
+            roblobvector["roblobmember"] = await blobcontrol.get_blobfile()
+            # send the blob
+            await roblobvector.send_setVectorMembers(members=["roblobmember"])
 
-            # ensure this function does not block, by giving a sleep here
-            # and wait a while before testing if another blob is available
-            # to send
-            await asyncio.sleep(10)
+            # and now get another, send to the other vector
+            rwblobvector["rwblobmember"] = await blobcontrol.get_blobfile()
+            # send the blob
+            await rwblobvector.send_setVectorMembers(members=["rwblobmember"])
 
         # loop ended, stop creating blobs
         blobcontrol.shutdown()
@@ -185,34 +206,42 @@ def make_blob_driver(devicename, minutes):
     # getvector and getmember receive and save a BLOB
 
     # create member
-    getmember = ipd.BLOBMember( name="getmember",
-                                label="BLOB file" )
+    woblobmember = ipd.BLOBMember( name="woblobmember",
+                                label="Write Only BLOB file" )
     # set this member into a vector
-    getvector = ipd.BLOBVector( name="getvector",
-                                label="BLOB",
+    woblobvector = ipd.BLOBVector( name="woblobvector",
+                                label="Send BLOB",
                                 group="Measurement Files",
                                 perm="wo",         # Informs client it is writing a BLOB
                                 state="Ok",
-                                blobmembers=[getmember] )
+                                blobmembers=[woblobmember] )
 
-
-    # Create an instrument that generates BLOBs and sends them
-
-    blobcontrol = MakeBlobs(devicename, minutes)
-
-    blobmember = ipd.BLOBMember( name="blobmember",
-                                 label="Measurement logs",
+    roblobmember = ipd.BLOBMember( name="roblobmember",
+                                 label="Measurement logs (ro)",
                                  blobformat = ".csv" )
-    blobvector = ipd.BLOBVector( name="blobvector",
-                                 label="Logs",
+    roblobvector = ipd.BLOBVector( name="roblobvector",
+                                 label="Read Only Logs",
                                  group="Measurement Files",
                                  perm="ro",
                                  state="Ok",
-                                 blobmembers=[blobmember] )
+                                 blobmembers=[roblobmember] )
 
-    # create a device with this vector
+    rwblobmember = ipd.BLOBMember( name="rwblobmember",
+                                 label="Measurement logs (rw)",
+                                 blobformat = ".csv" )
+    rwblobvector = ipd.BLOBVector( name="rwblobvector",
+                                 label="Read - Write BLOBs",
+                                 group="Measurement Files",
+                                 perm="rw",
+                                 state="Ok",
+                                 blobmembers=[rwblobmember] )
+
+    # Create an instrument that generates BLOBs and sends them
+    blobcontrol = MakeBlobs(devicename, minutes)
+
+    # create a device with these vectors
     blobdevice = ipd.Device( devicename=devicename,
-                             properties=[blobvector, getvector] )
+                             properties=[woblobvector, roblobvector, rwblobvector] )
 
     # Create the Driver, containing this device and
     # other objects needed to run the instrument
