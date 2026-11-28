@@ -163,6 +163,11 @@ allvaluesfalse.py Illustrates sending vectors without members that have not chan
 bincount\_message.py As bincount.py with an additional messages\
 only\_message.py Server with no drivers, but sending a message every two seconds.
 
+#### misc
+
+lrandersson.py test of client shutting down promptly, as given in issue 9
+
+
 #### multidevices
 
 Serving multiple drivers and devices
